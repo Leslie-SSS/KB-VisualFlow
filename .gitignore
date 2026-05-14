@@ -1,0 +1,27 @@
+# Dependency directories
+node_modules/
+dist/
+dist-ssr/
+*.local
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# Project specific
+backend/main
+backend/data/
+uploads/
+frontend/dist/
+frontend/node_modules/
+backend/uploads/
+*.db
+*.log
+.env

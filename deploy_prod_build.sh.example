@@ -1,0 +1,33 @@
+#!/bin/bash
+set -e
+
+PROJECT_NAME="kbimage"
+TAG=$(date +%Y%m%d%H%M%S)
+REGISTRY="your-registry.cn-heyuan.personal.cr.aliyuncs.com/your-namespace"
+REMOTE_TEMP="/tmp/kbimage-build"
+REMOTE_PROJ="/opt/your-path/projects/${PROJECT_NAME}"
+
+echo "Building frontend locally..."
+cd frontend && npm install --legacy-peer-deps && npm run build
+cd ..
+
+echo "Syncing source to your-server..."
+ssh your-server "rm -rf ${REMOTE_TEMP} && mkdir -p ${REMOTE_TEMP}"
+tar cz --exclude node_modules --exclude .git --exclude image . | ssh your-server "tar xz -C ${REMOTE_TEMP}"
+
+echo "Building images on your-server..."
+ssh your-server "cd ${REMOTE_TEMP} && \
+    docker build -t ${REGISTRY}/${PROJECT_NAME}-backend:${TAG} ./backend"
+ssh your-server "cd ${REMOTE_TEMP} && \
+    docker build -f frontend/Dockerfile.prod -t ${REGISTRY}/${PROJECT_NAME}-frontend:${TAG} ./frontend"
+
+echo "Pushing images to ACR from your-server..."
+ssh your-server "docker push ${REGISTRY}/${PROJECT_NAME}-backend:${TAG} && docker push ${REGISTRY}/${PROJECT_NAME}-frontend:${TAG}"
+
+echo "Updating production deployment..."
+ssh your-server "cd ${REMOTE_PROJ} && \
+    sed -i \"s|image: .*/${PROJECT_NAME}-backend:.*|image: ${REGISTRY}/${PROJECT_NAME}-backend:${TAG}|\" docker-compose.yml && \
+    sed -i \"s|image: .*/${PROJECT_NAME}-frontend:.*|image: ${REGISTRY}/${PROJECT_NAME}-frontend:${TAG}|\" docker-compose.yml && \
+    docker compose up -d"
+
+echo "Deployment complete! Tag: ${TAG}"

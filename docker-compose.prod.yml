@@ -1,0 +1,24 @@
+version: '3.8'
+
+services:
+  backend:
+    image: your-registry.cn-heyuan.personal.cr.aliyuncs.com/your-namespace/kbimage-backend:TAG_PLACEHOLDER
+    container_name: kb-image-backend
+    restart: always
+    volumes:
+      - ./data:/app/data
+      - ./uploads:/app/uploads
+    networks:
+      - global-network
+
+  frontend:
+    image: your-registry.cn-heyuan.personal.cr.aliyuncs.com/your-namespace/kbimage-frontend:TAG_PLACEHOLDER
+
+    container_name: kb-image-frontend
+    restart: always
+    networks:
+      - global-network
+
+networks:
+  global-network:
+    external: true
