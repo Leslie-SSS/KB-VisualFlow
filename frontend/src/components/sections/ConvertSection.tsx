@@ -1,15 +1,12 @@
 import { useState, useCallback, useEffect, useRef } from "react";
 import { useDropzone } from "react-dropzone";
 import { useTranslation } from "react-i18next";
-import { Upload, Download, Loader2, Check, FileStack, Trash2, Archive, Zap as ZapIcon, Image as FileIcon, X, ChevronRight } from "lucide-react";
+import { Upload, Download, Check, FileStack, Trash2, Archive, Zap as ZapIcon, Image as FileIcon, ChevronRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { toast } from "react-hot-toast";
 import axios from "axios";
 import { motion, AnimatePresence } from "framer-motion";
 import JSZip from "jszip";
-
-const FORMATS = ["JPG", "PNG", "WEBP", "AVIF", "GIF", "BMP", "TIFF", "PDF"];
 
 interface ConvertItem {
   file: File;
@@ -35,9 +32,10 @@ export function ConvertSection({ onComplete }: ConvertSectionProps) {
   const urlsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
+    const urls = urlsRef.current;
     return () => {
-      urlsRef.current.forEach(url => URL.revokeObjectURL(url));
-      urlsRef.current.clear();
+      urls.forEach(url => URL.revokeObjectURL(url));
+      urls.clear();
     };
   }, []);
 
@@ -124,8 +122,8 @@ export function ConvertSection({ onComplete }: ConvertSectionProps) {
     const concurrencyLimit = 2;
     const queue = [...items.filter(i => i.status !== 'completed')];
     
-    const processItem = async (item: ConvertItem, index: number) => {
-      setItems(prev => prev.map((it, idx) => it.file.name === item.file.name ? { ...it, status: 'processing', progress: 0 } : it));
+    const processItem = async (item: ConvertItem) => {
+      setItems(prev => prev.map((it) => it.file.name === item.file.name ? { ...it, status: 'processing', progress: 0 } : it));
 
       const formData = new FormData();
       formData.append("file", item.file);
@@ -136,7 +134,7 @@ export function ConvertSection({ onComplete }: ConvertSectionProps) {
           responseType: 'blob',
           onUploadProgress: (progressEvent) => {
             const percentCompleted = Math.round((progressEvent.loaded * 100) / (progressEvent.total || 1));
-            setItems(prev => prev.map((it, idx) => it.file.name === item.file.name ? { ...it, progress: percentCompleted } : it));
+            setItems(prev => prev.map((it) => it.file.name === item.file.name ? { ...it, progress: percentCompleted } : it));
           }
         });
         
@@ -155,7 +153,7 @@ export function ConvertSection({ onComplete }: ConvertSectionProps) {
         };
         completedItems.push(newItem);
 
-        setItems(prev => prev.map((it, idx) => it.file.name === item.file.name ? { 
+        setItems(prev => prev.map((it) => it.file.name === item.file.name ? { 
           ...it, 
           status: 'completed', 
           resultBlob: blob, 
@@ -163,15 +161,15 @@ export function ConvertSection({ onComplete }: ConvertSectionProps) {
           newName: newName,
           size: blob.size 
         } : it));
-      } catch (error: any) {
+      } catch {
         toast.error(`Fail: ${item.file.name}`);
-        setItems(prev => prev.map((it, idx) => it.file.name === item.file.name ? { ...it, status: 'error' } : it));
+        setItems(prev => prev.map((it) => it.file.name === item.file.name ? { ...it, status: 'error' } : it));
       }
     };
 
     while (queue.length > 0) {
       const batch = queue.splice(0, concurrencyLimit);
-      await Promise.all(batch.map((item, idx) => processItem(item, idx)));
+      await Promise.all(batch.map((item) => processItem(item)));
     }
 
     if (completedItems.length > 0) {

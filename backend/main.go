@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"io"
@@ -8,9 +9,11 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/google/uuid"
@@ -28,6 +31,7 @@ type ImageRecord struct {
 }
 
 var db *sql.DB
+var Daemon *DaemonManager
 
 func initDB() {
 	var err error
@@ -56,6 +60,18 @@ func main() {
 	initDB()
 	os.MkdirAll("uploads", 0777)
 
+	// Start processing daemon
+	Daemon = NewDaemonManager()
+	if err := Daemon.Start(); err != nil {
+		log.Fatalf("Failed to start processing daemon: %v", err)
+	}
+	defer Daemon.Shutdown()
+
+	// Daemon health monitor (runs in background)
+	monitorCtx, monitorCancel := context.WithCancel(context.Background())
+	defer monitorCancel()
+	go Daemon.Monitor(monitorCtx)
+
 	e := echo.New()
 	e.Use(middleware.Logger())
 	e.Use(middleware.Recover())
@@ -69,6 +85,8 @@ func main() {
 	e.POST("/api/upload", handleUpload)
 	e.POST("/api/convert", handleConvert)
 	e.POST("/api/compress", handleCompress)
+	e.POST("/api/cutout", handleCutout)
+	e.POST("/api/aspect", handleAspect)
 	e.POST("/api/thumbnail", handleThumbnail)
 	e.GET("/api/images/:id", handleGetImage)
 
@@ -80,7 +98,23 @@ func main() {
 		}
 	}()
 
-	e.Logger.Fatal(e.Start(":8080"))
+	// Graceful shutdown
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	go func() {
+		if err := e.Start(":8080"); err != nil && err != http.ErrServerClosed {
+			e.Logger.Fatal(err)
+		}
+	}()
+
+	<-ctx.Done()
+	log.Println("Shutting down server...")
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := e.Shutdown(shutdownCtx); err != nil {
+		e.Logger.Fatal(err)
+	}
 }
 
 func handleThumbnail(c echo.Context) error {
@@ -267,6 +301,106 @@ func handleCompress(c echo.Context) error {
 	}
 	defer os.Remove(outPath)
 
+	return c.File(outPath)
+}
+
+func handleCutout(c echo.Context) error {
+	file, err := c.FormFile("file")
+	if err != nil {
+		return c.JSON(http.StatusBadRequest, "No file uploaded")
+	}
+
+	background := c.FormValue("background")
+	model := c.FormValue("model")
+
+	src, err := file.Open()
+	if err != nil {
+		return c.JSON(http.StatusInternalServerError, "Failed to open uploaded file")
+	}
+	defer src.Close()
+
+	tempID := uuid.New().String()
+	tempPath := filepath.Join("uploads", tempID+filepath.Ext(file.Filename))
+
+	tmp, err := os.Create(tempPath)
+	if err != nil {
+		return c.JSON(http.StatusInternalServerError, "Failed to create temp file")
+	}
+	if _, err = io.Copy(tmp, src); err != nil {
+		tmp.Close()
+		os.Remove(tempPath)
+		return c.JSON(http.StatusInternalServerError, "Failed to write temp file")
+	}
+	tmp.Close()
+
+	defer os.Remove(tempPath)
+
+	outPath, err := removeBackground(tempPath, CutoutOptions{
+		Background: background,
+		Model:      model,
+	})
+	if err != nil {
+		log.Printf("Cutout error for %s: %v", file.Filename, err)
+		return c.JSON(http.StatusInternalServerError, fmt.Sprintf("Processing failed: %v", err))
+	}
+	defer os.Remove(outPath)
+
+	c.Response().Header().Set(echo.HeaderContentType, "image/png")
+	return c.File(outPath)
+}
+
+func handleAspect(c echo.Context) error {
+	file, err := c.FormFile("file")
+	if err != nil {
+		return c.JSON(http.StatusBadRequest, "No file uploaded")
+	}
+
+	ratioWidth, _ := strconv.ParseFloat(c.FormValue("ratio_width"), 64)
+	ratioHeight, _ := strconv.ParseFloat(c.FormValue("ratio_height"), 64)
+	outputWidth, _ := strconv.Atoi(c.FormValue("output_width"))
+	outputHeight, _ := strconv.Atoi(c.FormValue("output_height"))
+	quality, _ := strconv.Atoi(c.FormValue("quality"))
+	format := c.FormValue("format")
+	background := c.FormValue("background")
+
+	src, err := file.Open()
+	if err != nil {
+		return c.JSON(http.StatusInternalServerError, "Failed to open uploaded file")
+	}
+	defer src.Close()
+
+	tempID := uuid.New().String()
+	tempPath := filepath.Join("uploads", tempID+filepath.Ext(file.Filename))
+
+	tmp, err := os.Create(tempPath)
+	if err != nil {
+		return c.JSON(http.StatusInternalServerError, "Failed to create temp file")
+	}
+	if _, err = io.Copy(tmp, src); err != nil {
+		tmp.Close()
+		os.Remove(tempPath)
+		return c.JSON(http.StatusInternalServerError, "Failed to write temp file")
+	}
+	tmp.Close()
+
+	defer os.Remove(tempPath)
+
+	outPath, err := padImageAspect(tempPath, AspectOptions{
+		RatioWidth:   ratioWidth,
+		RatioHeight:  ratioHeight,
+		OutputWidth:  outputWidth,
+		OutputHeight: outputHeight,
+		Background:   background,
+		Format:       format,
+		Quality:      quality,
+	})
+	if err != nil {
+		log.Printf("Aspect padding error for %s: %v", file.Filename, err)
+		return c.JSON(http.StatusInternalServerError, fmt.Sprintf("Processing failed: %v", err))
+	}
+	defer os.Remove(outPath)
+
+	c.Response().Header().Set(echo.HeaderContentType, contentTypeForImageFormat(format))
 	return c.File(outPath)
 }
 

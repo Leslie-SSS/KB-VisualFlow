@@ -4,11 +4,13 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Card } from "@/components/ui/card";
 import { Toaster } from "react-hot-toast";
 import { motion, AnimatePresence } from "framer-motion";
-import { Image as FileIcon, Zap as ZapIcon, Share2, History, LayoutDashboard, Globe } from "lucide-react";
+import { Image as FileIcon, Zap as ZapIcon, Share2, History, LayoutDashboard, Globe, Scissors, Ratio } from "lucide-react";
 import { ConvertSection } from "./components/sections/ConvertSection";
 import { CompressSection } from "./components/sections/CompressSection";
 import { HostingSection } from "./components/sections/HostingSection";
 import { PuzzleSection } from "./components/sections/PuzzleSection";
+import { CutoutSection } from "./components/sections/CutoutSection";
+import { AspectSection } from "./components/sections/AspectSection";
 import { HistorySection, HistoryItem } from "./components/sections/HistorySection";
 import {
   Select,
@@ -22,29 +24,23 @@ import { LayoutGrid } from "lucide-react";
 function App() {
   const { t, i18n } = useTranslation();
   const [activeTab, setActiveTab] = useState("convert");
-  const [history, setHistory] = useState<HistoryItem[]>([]);
-  const [isReady, setIsReady] = useState(false);
+  const [history, setHistory] = useState<HistoryItem[]>(() => {
+    const savedHistory = localStorage.getItem("kbimage_history");
+    if (!savedHistory) return [];
 
-  useEffect(() => {
-    setIsReady(true);
-  }, []);
+    try {
+      return JSON.parse(savedHistory);
+    } catch (e) {
+      console.error("Failed to parse history", e);
+      return [];
+    }
+  });
 
   const changeLanguage = (lng: string) => {
     i18n.changeLanguage(lng);
   };
 
   const currentLang = i18n.language?.startsWith('zh') ? 'zh' : 'en';
-
-  useEffect(() => {
-    const savedHistory = localStorage.getItem("kbimage_history");
-    if (savedHistory) {
-      try {
-        setHistory(JSON.parse(savedHistory));
-      } catch (e) {
-        console.error("Failed to parse history", e);
-      }
-    }
-  }, []);
 
   useEffect(() => {
     localStorage.setItem("kbimage_history", JSON.stringify(history));
@@ -65,8 +61,6 @@ function App() {
   const clearHistory = () => {
     setHistory([]);
   };
-
-  if (!isReady) return null;
 
   return (
     <div className="min-h-screen bg-[#fafafa] text-zinc-900 selection:bg-indigo-500/10 selection:text-indigo-600 overflow-x-hidden font-sans">
@@ -149,6 +143,8 @@ function App() {
                     {[
                       { id: 'convert', icon: LayoutDashboard, label: t('tab.convert') },
                       { id: 'compress', icon: ZapIcon, label: t('tab.compress') },
+                      { id: 'cutout', icon: Scissors, label: t('tab.cutout') },
+                      { id: 'aspect', icon: Ratio, label: t('tab.aspect') },
                       { id: 'puzzle', icon: LayoutGrid, label: t('tab.puzzle') },
                       { id: 'hosting', icon: Share2, label: t('tab.host') },
                       { id: 'history', icon: History, label: t('tab.history') }
@@ -179,6 +175,12 @@ function App() {
                       </TabsContent>
                       <TabsContent value="compress" className="mt-0 focus-visible:ring-0">
                         <CompressSection onComplete={(items) => addToHistory(items.map(i => ({ ...i, type: 'compress' })))} />
+                      </TabsContent>
+                      <TabsContent value="cutout" className="mt-0 focus-visible:ring-0">
+                        <CutoutSection onComplete={(items) => addToHistory(items.map(i => ({ ...i, type: 'cutout' })))} />
+                      </TabsContent>
+                      <TabsContent value="aspect" className="mt-0 focus-visible:ring-0">
+                        <AspectSection onComplete={(items) => addToHistory(items.map(i => ({ ...i, type: 'aspect' })))} />
                       </TabsContent>
                       <TabsContent value="puzzle" className="mt-0 focus-visible:ring-0">
                         <PuzzleSection onComplete={(items) => addToHistory(items.map(i => ({ ...i, type: 'puzzle' })))} />

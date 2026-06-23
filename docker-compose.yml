@@ -7,9 +7,11 @@ services:
       dockerfile: Dockerfile
     container_name: kb-image-api
     restart: always
+    mem_limit: 4g
     volumes:
       - ./backend/uploads:/app/uploads
       - ./backend/data:/app/data
+      - ./backend/models:/app/models
     networks:
       - global-network
 

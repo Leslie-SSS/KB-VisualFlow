@@ -1,10 +1,9 @@
 import { useState, useCallback, useEffect, useRef } from "react";
 import { useDropzone } from "react-dropzone";
 import { useTranslation } from "react-i18next";
-import { Upload, Download, Loader2, Check, FileStack, Trash2, Sliders, Archive, Image as FileIcon, X, ChevronRight, Gauge, Zap as ZapIcon } from "lucide-react";
+import { Upload, Download, Check, FileStack, Trash2, Archive, Image as FileIcon, Zap as ZapIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Slider } from "@/components/ui/slider";
-import { Input } from "@/components/ui/input";
 import { toast } from "react-hot-toast";
 import axios from "axios";
 import { motion, AnimatePresence } from "framer-motion";
@@ -35,9 +34,10 @@ export function CompressSection({ onComplete }: CompressSectionProps) {
   const urlsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
+    const urls = urlsRef.current;
     return () => {
-      urlsRef.current.forEach(url => URL.revokeObjectURL(url));
-      urlsRef.current.clear();
+      urls.forEach(url => URL.revokeObjectURL(url));
+      urls.clear();
     };
   }, []);
 
@@ -167,7 +167,7 @@ export function CompressSection({ onComplete }: CompressSectionProps) {
           resultUrl: url, 
           size: blob.size 
         } : p));
-      } catch (error: any) {
+      } catch (error) {
         console.error("Compression failed:", error);
         setItems(prev => prev.map(p => p.id === item.id ? { ...p, status: 'error' } : p));
         toast.error(`Fail: ${item.file.name}`);
@@ -276,7 +276,7 @@ export function CompressSection({ onComplete }: CompressSectionProps) {
             </div>
             
             <div className="grid gap-3 max-h-[300px] overflow-y-auto pr-2 custom-scrollbar">
-              {items.map((item, idx) => (
+              {items.map((item) => (
                 <motion.div 
                   key={item.id}
                   layout

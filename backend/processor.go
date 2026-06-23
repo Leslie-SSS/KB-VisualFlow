@@ -21,6 +21,21 @@ type ProcessOptions struct {
 	MaxSize int64   `json:"max_size"`
 }
 
+type CutoutOptions struct {
+	Background string `json:"background"`
+	Model      string `json:"model"`
+}
+
+type AspectOptions struct {
+	RatioWidth   float64 `json:"ratio_width"`
+	RatioHeight  float64 `json:"ratio_height"`
+	OutputWidth  int     `json:"output_width"`
+	OutputHeight int     `json:"output_height"`
+	Background   string  `json:"background"`
+	Format       string  `json:"format"`
+	Quality      int     `json:"quality"`
+}
+
 func processImage(srcPath string, opts ProcessOptions) (string, error) {
 	fmt.Printf("Processing image: %s -> %s\n", srcPath, opts.Format)
 
@@ -121,15 +136,23 @@ func processPNG(ctx context.Context, input, output string, quality int) error {
 		fmt.Printf("pngquant failed or skipped: %v\n", err)
 		// Fallback to lossless only
 		err = copyFile(input, output)
-		if err != nil { return err }
+		if err != nil {
+			return err
+		}
 	} else {
 		defer os.Remove(tempQuant)
 		err = copyFile(tempQuant, output)
-		if err != nil { return err }
+		if err != nil {
+			return err
+		}
 	}
 
 	// 2. Oxipng (Lossless cleanup)
-	return exec.CommandContext(ctx, "oxipng", "-o", "1", "--strip", "all", output).Run()
+	if err := exec.CommandContext(ctx, "oxipng", "-o", "1", "--strip", "all", output).Run(); err != nil {
+		fmt.Printf("oxipng failed or skipped: %v\n", err)
+	}
+
+	return nil
 }
 
 func compressWithQuality(ctx context.Context, input, output, format string, quality int) error {
@@ -178,3 +201,179 @@ func copyFile(src, dst string) error {
 	if err != nil { return err }
 	return os.WriteFile(dst, input, 0644)
 }
+
+func removeBackground(srcPath string, opts CutoutOptions) (string, error) {
+	background := strings.ToLower(opts.Background)
+	if background != "white" {
+		background = "transparent"
+	}
+
+	model := normalizeCutoutModel(opts.Model)
+	outID := filepath.Base(srcPath)
+	ext := filepath.Ext(outID)
+	outID = outID[:len(outID)-len(ext)]
+	outPath := filepath.Join(filepath.Dir(srcPath), fmt.Sprintf("%s_cutout_%s.png", outID, background))
+
+	workPath, cleanup, err := prepareCutoutInput(context.Background(), srcPath)
+	if cleanup != nil {
+		defer cleanup()
+	}
+	if err != nil {
+		return "", err
+	}
+
+	opts.Background = background
+	opts.Model = model
+
+	// Run via daemon with timeout
+	type result struct {
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		err := Daemon.Cutout(workPath, outPath, opts)
+		done <- result{err}
+	}()
+	select {
+	case r := <-done:
+		if r.err != nil {
+			return "", fmt.Errorf("cutout failed: %w", r.err)
+		}
+	case <-time.After(10 * time.Minute):
+		return "", fmt.Errorf("cutout timed out after 10 minutes")
+	}
+
+	return outPath, nil
+}
+
+func normalizeCutoutModel(model string) string {
+	switch strings.ToLower(strings.TrimSpace(model)) {
+	case "birefnet-general", "birefnet-general-lite", "birefnet-portrait", "isnet-general-use":
+		return strings.ToLower(strings.TrimSpace(model))
+	case "portrait":
+		return "birefnet-portrait"
+	case "fast":
+		return "isnet-general-use"
+	case "balanced":
+		return "birefnet-general-lite"
+	default:
+		return "isnet-general-use" // safer default for memory-constrained servers
+	}
+}
+
+func prepareCutoutInput(ctx context.Context, srcPath string) (string, func(), error) {
+	ext := strings.ToLower(filepath.Ext(srcPath))
+	switch ext {
+	case ".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff":
+		return srcPath, nil, nil
+	}
+
+	outPath := srcPath + ".cutout-input.png"
+	cleanup := func() { _ = os.Remove(outPath) }
+
+	if err := exec.CommandContext(ctx, "vips", "copy", srcPath, outPath).Run(); err == nil {
+		return outPath, cleanup, nil
+	}
+
+	cmd := exec.CommandContext(ctx, "ffmpeg", "-y", "-i", srcPath, "-frames:v", "1", outPath)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		cleanup()
+		return "", nil, fmt.Errorf("failed to normalize image for cutout: %v, output: %s", err, string(out))
+	}
+
+	return outPath, cleanup, nil
+}
+
+func padImageAspect(srcPath string, opts AspectOptions) (string, error) {
+	format := normalizeOutputFormat(opts.Format)
+	if opts.Quality <= 0 {
+		opts.Quality = 95
+	}
+	if opts.Background == "" {
+		opts.Background = "#ffffff"
+	}
+	if opts.RatioWidth <= 0 && opts.OutputWidth > 0 {
+		opts.RatioWidth = float64(opts.OutputWidth)
+	}
+	if opts.RatioHeight <= 0 && opts.OutputHeight > 0 {
+		opts.RatioHeight = float64(opts.OutputHeight)
+	}
+	if opts.RatioWidth <= 0 || opts.RatioHeight <= 0 {
+		return "", fmt.Errorf("target ratio is required")
+	}
+	if opts.OutputWidth < 0 || opts.OutputHeight < 0 {
+		return "", fmt.Errorf("output size cannot be negative")
+	}
+	if (opts.OutputWidth == 0) != (opts.OutputHeight == 0) {
+		return "", fmt.Errorf("output width and height must be set together")
+	}
+	if opts.OutputWidth > 30000 || opts.OutputHeight > 30000 {
+		return "", fmt.Errorf("output size is too large")
+	}
+
+	outID := filepath.Base(srcPath)
+	ext := filepath.Ext(outID)
+	outID = outID[:len(outID)-len(ext)]
+	outPath := filepath.Join(filepath.Dir(srcPath), fmt.Sprintf("%s_aspect.%s", outID, format))
+
+	opts.Format = format
+
+	// Normalize HEIC/HEIF input for daemon compatibility
+	workPath := srcPath
+	switch strings.ToLower(ext) {
+	case ".heic", ".heif":
+		tempPath := srcPath + ".aspect-input.png"
+		cleanup := func() { os.Remove(tempPath) }
+		defer cleanup()
+		if err := exec.CommandContext(context.Background(), "vips", "copy", srcPath, tempPath).Run(); err == nil {
+			workPath = tempPath
+		} else if out, err := exec.CommandContext(context.Background(), "ffmpeg", "-y", "-i", srcPath, "-frames:v", "1", tempPath).CombinedOutput(); err != nil {
+			return "", fmt.Errorf("failed to normalize aspect input: %v, output: %s", err, string(out))
+		} else {
+			workPath = tempPath
+		}
+	}
+
+	// Run via daemon with timeout
+	type aspectResult struct {
+		err error
+	}
+	done := make(chan aspectResult, 1)
+	go func() {
+		err := Daemon.Aspect(workPath, outPath, opts)
+		done <- aspectResult{err}
+	}()
+	select {
+	case r := <-done:
+		if r.err != nil {
+			return "", fmt.Errorf("aspect padding failed: %w", r.err)
+		}
+	case <-time.After(5 * time.Minute):
+		return "", fmt.Errorf("aspect padding timed out after 5 minutes")
+	}
+
+	return outPath, nil
+}
+
+func normalizeOutputFormat(format string) string {
+	switch strings.ToLower(strings.TrimPrefix(strings.TrimSpace(format), ".")) {
+	case "jpeg":
+		return "jpg"
+	case "jpg", "png", "webp":
+		return strings.ToLower(strings.TrimPrefix(strings.TrimSpace(format), "."))
+	default:
+		return "jpg"
+	}
+}
+
+func contentTypeForImageFormat(format string) string {
+	switch normalizeOutputFormat(format) {
+	case "png":
+		return "image/png"
+	case "webp":
+		return "image/webp"
+	default:
+		return "image/jpeg"
+	}
+}
+

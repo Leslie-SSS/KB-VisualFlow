@@ -1,9 +1,8 @@
 import { useState, useCallback, useEffect, useRef } from "react";
 import { useDropzone } from "react-dropzone";
 import { useTranslation } from "react-i18next";
-import { Upload, Link as LinkIcon, Loader2, Check, Copy, ExternalLink, Calendar, FileStack, Trash2, Image as FileIcon, X, Zap as ZapIcon } from "lucide-react";
+import { Upload, Check, Copy, ExternalLink, FileStack, Trash2, Image as FileIcon, Zap as ZapIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { toast } from "react-hot-toast";
 import axios from "axios";
 import { motion, AnimatePresence } from "framer-motion";
@@ -15,6 +14,7 @@ interface HostingItem {
   previewUrl: string;
   url?: string;
   id?: string;
+  resultUrl?: string;
 }
 
 interface HostingSectionProps {
@@ -39,9 +39,10 @@ export function HostingSection({ onComplete }: HostingSectionProps) {
   const urlsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
+    const urls = urlsRef.current;
     return () => {
-      urlsRef.current.forEach(url => URL.revokeObjectURL(url));
-      urlsRef.current.clear();
+      urls.forEach(url => URL.revokeObjectURL(url));
+      urls.clear();
     };
   }, []);
 
@@ -122,7 +123,7 @@ export function HostingSection({ onComplete }: HostingSectionProps) {
     const queue = [...items.filter(i => i.status !== 'completed')];
 
     const processItem = async (item: HostingItem) => {
-      setItems(prev => prev.map((it, idx) => it.file.name === item.file.name ? { ...it, status: 'processing', progress: 0 } : it));
+      setItems(prev => prev.map((it) => it.file.name === item.file.name ? { ...it, status: 'processing', progress: 0 } : it));
 
       const formData = new FormData();
       formData.append("file", item.file);
@@ -132,7 +133,7 @@ export function HostingSection({ onComplete }: HostingSectionProps) {
         const response = await axios.post("/api/upload", formData, {
           onUploadProgress: (progressEvent) => {
             const percentCompleted = Math.round((progressEvent.loaded * 100) / (progressEvent.total || 1));
-            setItems(prev => prev.map((it, idx) => it.file.name === item.file.name ? { ...it, progress: percentCompleted } : it));
+            setItems(prev => prev.map((it) => it.file.name === item.file.name ? { ...it, progress: percentCompleted } : it));
           }
         });
         
@@ -147,14 +148,14 @@ export function HostingSection({ onComplete }: HostingSectionProps) {
           size: item.file.size
         });
 
-        setItems(prev => prev.map((it, idx) => it.file.name === item.file.name ? { 
+        setItems(prev => prev.map((it) => it.file.name === item.file.name ? { 
           ...it, 
           status: 'completed', 
           resultUrl: fullUrl 
         } : it));
-      } catch (error: any) {
+      } catch {
         toast.error(`Fail: ${item.file.name}`);
-        setItems(prev => prev.map((it, idx) => it.file.name === item.file.name ? { ...it, status: 'error' } : it));
+        setItems(prev => prev.map((it) => it.file.name === item.file.name ? { ...it, status: 'error' } : it));
       }
     };
 
