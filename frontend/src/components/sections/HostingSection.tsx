@@ -6,14 +6,16 @@ import { Button } from "@/components/ui/button";
 import { toast } from "react-hot-toast";
 import axios from "axios";
 import { motion, AnimatePresence } from "framer-motion";
+import { createImagePreview, IMAGE_DROP_ACCEPT } from "@/lib/imagePreview";
+import { useImageWorkspaceBridge } from "@/lib/imageWorkspace";
 
 interface HostingItem {
+  id: string;
   file: File;
   status: 'idle' | 'processing' | 'completed' | 'error';
   progress: number;
   previewUrl: string;
   url?: string;
-  id?: string;
   resultUrl?: string;
 }
 
@@ -52,37 +54,9 @@ export function HostingSection({ onComplete }: HostingSectionProps) {
     return url;
   };
 
-  const generateClientThumbnail = (file: File): Promise<string> => {
-    return new Promise((resolve) => {
-      const url = URL.createObjectURL(file);
-      const img = new Image();
-      img.onload = () => {
-        const canvas = document.createElement('canvas');
-        const ctx = canvas.getContext('2d');
-        const max = 120;
-        let w = img.width;
-        let h = img.height;
-        if (w > h) {
-          if (w > max) { h *= max / w; w = max; }
-        } else {
-          if (h > max) { w *= max / h; h = max; }
-        }
-        canvas.width = w;
-        canvas.height = h;
-        ctx?.drawImage(img, 0, 0, w, h);
-        URL.revokeObjectURL(url);
-        resolve(canvas.toDataURL('image/jpeg', 0.7));
-      };
-      img.onerror = () => {
-        URL.revokeObjectURL(url);
-        resolve("");
-      };
-      img.src = url;
-    });
-  };
-
-  const onDrop = useCallback(async (acceptedFiles: File[]) => {
+  const addLocalFiles = useCallback(async (acceptedFiles: File[]) => {
     const newItems: HostingItem[] = acceptedFiles.map(file => ({
+      id: Math.random().toString(36).substring(7),
       file,
       status: 'idle' as const,
       progress: 0,
@@ -91,28 +65,40 @@ export function HostingSection({ onComplete }: HostingSectionProps) {
     setItems(prev => [...prev, ...newItems]);
 
     newItems.forEach(async (item) => {
-      const isHeic = item.file.name.toLowerCase().endsWith(".heic") || item.file.name.toLowerCase().endsWith(".heif");
-      
-      if (isHeic) {
-        const formData = new FormData();
-        formData.append("file", item.file);
-        try {
-          const res = await axios.post("/api/thumbnail", formData, { responseType: 'blob' });
-          const url = createUrl(res.data);
-          setItems(prev => prev.map(p => p.file.name === item.file.name ? { ...p, previewUrl: url } : p));
-        } catch (e) { console.error(e); }
-      } else {
-        const url = await generateClientThumbnail(item.file);
-        setItems(prev => prev.map(p => p.file.name === item.file.name ? { ...p, previewUrl: url } : p));
+      try {
+        const preview = await createImagePreview(item.file, 120);
+        const url = typeof preview === "string" ? preview : createUrl(preview);
+        setItems(prev => prev.map(p => p.id === item.id ? { ...p, previewUrl: url } : p));
+      } catch (error) {
+        console.error("Preview failed", error);
       }
     });
   }, []);
 
+  const { publishFiles } = useImageWorkspaceBridge("hosting", addLocalFiles);
+  const onDrop = useCallback((acceptedFiles: File[]) => {
+    publishFiles(acceptedFiles);
+    void addLocalFiles(acceptedFiles);
+  }, [addLocalFiles, publishFiles]);
+
   const { getRootProps, getInputProps, isDragActive } = useDropzone({
     onDrop,
-    accept: { 'image/*': [], '.heic': [], '.heif': [] },
+    accept: IMAGE_DROP_ACCEPT,
     multiple: true
   });
+
+  const removeItem = (id: string) => {
+    const item = items.find(i => i.id === id);
+    if (item?.previewUrl && !item.previewUrl.startsWith('data:')) URL.revokeObjectURL(item.previewUrl);
+    setItems(prev => prev.filter(i => i.id !== id));
+  };
+
+  const clearItems = () => {
+    items.forEach(item => {
+      if (item.previewUrl && !item.previewUrl.startsWith('data:')) URL.revokeObjectURL(item.previewUrl);
+    });
+    setItems([]);
+  };
 
   const handleUploadAll = async () => {
     if (items.length === 0) return;
@@ -123,7 +109,7 @@ export function HostingSection({ onComplete }: HostingSectionProps) {
     const queue = [...items.filter(i => i.status !== 'completed')];
 
     const processItem = async (item: HostingItem) => {
-      setItems(prev => prev.map((it) => it.file.name === item.file.name ? { ...it, status: 'processing', progress: 0 } : it));
+      setItems(prev => prev.map((it) => it.id === item.id ? { ...it, status: 'processing', progress: 0 } : it));
 
       const formData = new FormData();
       formData.append("file", item.file);
@@ -133,7 +119,7 @@ export function HostingSection({ onComplete }: HostingSectionProps) {
         const response = await axios.post("/api/upload", formData, {
           onUploadProgress: (progressEvent) => {
             const percentCompleted = Math.round((progressEvent.loaded * 100) / (progressEvent.total || 1));
-            setItems(prev => prev.map((it) => it.file.name === item.file.name ? { ...it, progress: percentCompleted } : it));
+            setItems(prev => prev.map((it) => it.id === item.id ? { ...it, progress: percentCompleted } : it));
           }
         });
         
@@ -148,14 +134,14 @@ export function HostingSection({ onComplete }: HostingSectionProps) {
           size: item.file.size
         });
 
-        setItems(prev => prev.map((it) => it.file.name === item.file.name ? { 
-          ...it, 
-          status: 'completed', 
-          resultUrl: fullUrl 
+        setItems(prev => prev.map((it) => it.id === item.id ? {
+          ...it,
+          status: 'completed',
+          resultUrl: fullUrl
         } : it));
       } catch {
         toast.error(`Fail: ${item.file.name}`);
-        setItems(prev => prev.map((it) => it.file.name === item.file.name ? { ...it, status: 'error' } : it));
+        setItems(prev => prev.map((it) => it.id === item.id ? { ...it, status: 'error' } : it));
       }
     };
 
@@ -176,7 +162,7 @@ export function HostingSection({ onComplete }: HostingSectionProps) {
     toast.success(t('toast.copy.success'));
   };
 
-  const hasCompleted = items.some(item => item.status === 'completed');
+  const needsProcessing = items.some(item => item.status !== 'completed');
 
   return (
     <div className="space-y-8">
@@ -214,7 +200,7 @@ export function HostingSection({ onComplete }: HostingSectionProps) {
                 <span className="text-[10px] font-black text-zinc-900 uppercase tracking-widest">{items.length} Files</span>
               </div>
               <div className="flex items-center gap-3">
-                {!hasCompleted && !isProcessingAll && (
+                {needsProcessing && !isProcessingAll && (
                   <Button 
                     onClick={handleUploadAll}
                     className="h-10 px-6 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-black uppercase text-[10px] tracking-widest shadow-lg shadow-indigo-100 transition-all active:scale-95 group"
@@ -223,16 +209,16 @@ export function HostingSection({ onComplete }: HostingSectionProps) {
                     Host
                   </Button>
                 )}
-                <button onClick={() => setItems([])} className="p-2.5 rounded-lg bg-zinc-100 text-zinc-400 hover:bg-red-50 hover:text-red-500 transition-all">
+                <button onClick={clearItems} className="p-2.5 rounded-lg bg-zinc-100 text-zinc-400 hover:bg-red-50 hover:text-red-500 transition-all">
                   <Trash2 className="w-4 h-4" />
                 </button>
               </div>
             </div>
             
             <div className="grid gap-3 max-h-[300px] overflow-y-auto pr-2 custom-scrollbar">
-              {items.map((item, idx) => (
+              {items.map((item) => (
                 <motion.div 
-                  key={`${item.file.name}-${idx}`}
+                  key={item.id}
                   layout
                   className="flex items-center gap-4 p-3.5 rounded-2xl bg-white border border-zinc-100 shadow-sm group hover:border-indigo-100 transition-all duration-300 relative overflow-hidden"
                 >
@@ -272,11 +258,7 @@ export function HostingSection({ onComplete }: HostingSectionProps) {
                       </>
                     )}
                     <button 
-                      onClick={() => {
-                        const item = items[idx];
-                        if (item.previewUrl && !item.previewUrl.startsWith('data:')) URL.revokeObjectURL(item.previewUrl);
-                        setItems(prev => prev.filter((_, i) => i !== idx));
-                      }}
+                      onClick={() => removeItem(item.id)}
                       className="p-2 rounded-lg text-zinc-300 hover:text-red-500 hover:bg-red-50 transition-all"
                     >
                       <Trash2 className="w-3.5 h-3.5" />

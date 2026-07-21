@@ -6,6 +6,8 @@ import { Button } from "@/components/ui/button";
 import { Slider } from "@/components/ui/slider";
 import { toast } from "react-hot-toast";
 import { motion, AnimatePresence, Reorder } from "framer-motion";
+import { createCanvasImageSource, IMAGE_DROP_ACCEPT } from "@/lib/imagePreview";
+import { useImageWorkspaceBridge } from "@/lib/imageWorkspace";
 
 interface PuzzleItem {
   id: string;
@@ -42,18 +44,42 @@ export function PuzzleSection({ onComplete }: PuzzleSectionProps) {
     return url;
   };
 
-  const onDrop = useCallback((acceptedFiles: File[]) => {
+  const addLocalFiles = useCallback((acceptedFiles: File[]) => {
     const newItems: PuzzleItem[] = acceptedFiles.map(file => ({
       id: Math.random().toString(36).substring(7),
       file,
-      previewUrl: createUrl(file)
+      previewUrl: createUrl(file),
     }));
     setItems(prev => [...prev, ...newItems]);
+
+    // Verify actual browser decodability instead of guessing from the suffix.
+    // Unsupported camera/container formats transparently get a large,
+    // autorotated server-generated JPEG working copy for canvas export.
+    newItems.forEach(async item => {
+      try {
+        const source = await createCanvasImageSource(item.file, 2400);
+        const previewUrl = createUrl(source);
+        setItems(prev => prev.map(current => {
+          if (current.id !== item.id) return current;
+          URL.revokeObjectURL(current.previewUrl);
+          urlsRef.current.delete(current.previewUrl);
+          return { ...current, previewUrl };
+        }));
+      } catch (error) {
+        console.error("Preview conversion failed", error);
+      }
+    });
   }, []);
+
+  const { publishFiles } = useImageWorkspaceBridge("puzzle", addLocalFiles);
+  const onDrop = useCallback((acceptedFiles: File[]) => {
+    publishFiles(acceptedFiles);
+    addLocalFiles(acceptedFiles);
+  }, [addLocalFiles, publishFiles]);
 
   const { getRootProps, getInputProps, isDragActive } = useDropzone({
     onDrop,
-    accept: { 'image/*': [] },
+    accept: IMAGE_DROP_ACCEPT,
     multiple: true
   });
 
@@ -63,6 +89,14 @@ export function PuzzleSection({ onComplete }: PuzzleSectionProps) {
       if (item) URL.revokeObjectURL(item.previewUrl);
       return prev.filter(i => i.id !== id);
     });
+  };
+
+  const clearItems = () => {
+    items.forEach(item => {
+      URL.revokeObjectURL(item.previewUrl);
+      urlsRef.current.delete(item.previewUrl);
+    });
+    setItems([]);
   };
 
   const handleExport = async () => {
@@ -90,6 +124,17 @@ export function PuzzleSection({ onComplete }: PuzzleSectionProps) {
       const rows = Math.ceil(items.length / columns);
       const totalWidth = cellWidth * columns + gap * (columns - 1) + padding * 2;
       const totalHeight = cellHeight * rows + gap * (rows - 1) + padding * 2;
+
+      // Guard against browser canvas limits. Most engines cap a single
+      // dimension (~16384px) and the total pixel area; exceeding them makes
+      // toBlob() silently fail (B19/O15).
+      const MAX_DIM = 16384;
+      const MAX_AREA = 150 * 1024 * 1024; // ~150M pixels, comfortably under limits
+      if (totalWidth > MAX_DIM || totalHeight > MAX_DIM || totalWidth * totalHeight > MAX_AREA) {
+        toast.error(t('puzzle.export.tooLarge'));
+        setIsExporting(false);
+        return;
+      }
 
       canvas.width = totalWidth;
       canvas.height = totalHeight;
@@ -143,24 +188,26 @@ export function PuzzleSection({ onComplete }: PuzzleSectionProps) {
         ctx.restore();
       });
 
-      canvas.toBlob((blob) => {
-        if (!blob) return;
-        const url = createUrl(blob);
-        const link = document.createElement('a');
-        link.href = url;
-        link.download = `kb_puzzle_${Date.now()}.jpg`;
-        link.click();
-        
-        onComplete([{
-          id: Math.random().toString(36).substring(7),
-          url: url,
-          originalName: "puzzle.jpg",
-          newName: "puzzle.jpg",
-          size: blob.size
-        }]);
-        
-        toast.success(t('toast.export.success'));
-      }, 'image/jpeg', 0.95);
+      const blob = await new Promise<Blob>((resolve, reject) => {
+        canvas.toBlob(result => result ? resolve(result) : reject(new Error("Canvas export failed")), 'image/jpeg', 0.95);
+      });
+      // Result URL must survive component unmount (tab switch) so it stays valid
+      // in History; do NOT add it to urlsRef (which is revoked on unmount).
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `kb_puzzle_${Date.now()}.jpg`;
+      link.click();
+
+      onComplete([{
+        id: Math.random().toString(36).substring(7),
+        url,
+        originalName: "puzzle.jpg",
+        newName: "puzzle.jpg",
+        size: blob.size
+      }]);
+
+      toast.success(t('toast.export.success'));
 
     } catch (error) {
       console.error(error);
@@ -278,7 +325,7 @@ export function PuzzleSection({ onComplete }: PuzzleSectionProps) {
                       {t('puzzle.export')}
                     </Button>
                     <button 
-                      onClick={() => setItems([])} 
+                      onClick={clearItems}
                       className="w-12 h-12 rounded-2xl bg-zinc-100 text-zinc-400 hover:bg-red-50 hover:text-red-500 transition-all flex items-center justify-center"
                     >
                       <Trash2 className="w-4 h-4" />

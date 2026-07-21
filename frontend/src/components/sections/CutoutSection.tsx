@@ -20,6 +20,8 @@ import { toast } from "react-hot-toast";
 import axios from "axios";
 import { motion, AnimatePresence } from "framer-motion";
 import JSZip from "jszip";
+import { createImagePreview, IMAGE_DROP_ACCEPT } from "@/lib/imagePreview";
+import { useImageWorkspaceBridge } from "@/lib/imageWorkspace";
 
 type CutoutStatus = "idle" | "processing" | "completed" | "error";
 type CutoutBackground = "transparent" | "white";
@@ -71,37 +73,7 @@ export function CutoutSection({ onComplete }: CutoutSectionProps) {
     return url;
   };
 
-  const generateClientThumbnail = (file: File): Promise<string> => {
-    return new Promise((resolve) => {
-      const url = URL.createObjectURL(file);
-      const img = new Image();
-      img.onload = () => {
-        const canvas = document.createElement("canvas");
-        const ctx = canvas.getContext("2d");
-        const max = 144;
-        let w = img.width;
-        let h = img.height;
-        if (w > h) {
-          if (w > max) { h *= max / w; w = max; }
-        } else if (h > max) {
-          w *= max / h;
-          h = max;
-        }
-        canvas.width = w;
-        canvas.height = h;
-        ctx?.drawImage(img, 0, 0, w, h);
-        URL.revokeObjectURL(url);
-        resolve(canvas.toDataURL("image/jpeg", 0.75));
-      };
-      img.onerror = () => {
-        URL.revokeObjectURL(url);
-        resolve("");
-      };
-      img.src = url;
-    });
-  };
-
-  const onDrop = useCallback(async (acceptedFiles: File[]) => {
+  const addLocalFiles = useCallback(async (acceptedFiles: File[]) => {
     const newItems: CutoutItem[] = acceptedFiles.map(file => ({
       file,
       id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
@@ -113,42 +85,37 @@ export function CutoutSection({ onComplete }: CutoutSectionProps) {
     setItems(prev => [...prev, ...newItems]);
 
     newItems.forEach(async (item) => {
-      const isHeic = item.file.name.toLowerCase().endsWith(".heic") || item.file.name.toLowerCase().endsWith(".heif");
-
-      if (isHeic) {
-        const formData = new FormData();
-        formData.append("file", item.file);
-        try {
-          const res = await axios.post("/api/thumbnail", formData, { responseType: "blob" });
-          const url = createUrl(res.data);
-          setItems(prev => prev.map(p => p.id === item.id ? { ...p, previewUrl: url } : p));
-        } catch (e) {
-          console.error("Preview failed", e);
-        }
-      } else {
-        const url = await generateClientThumbnail(item.file);
+      try {
+        const preview = await createImagePreview(item.file, 144);
+        const url = typeof preview === "string" ? preview : createUrl(preview);
         setItems(prev => prev.map(p => p.id === item.id ? { ...p, previewUrl: url } : p));
+      } catch (error) {
+        console.error("Preview failed", error);
       }
     });
   }, []);
 
+  const { publishFiles } = useImageWorkspaceBridge("cutout", addLocalFiles);
+  const onDrop = useCallback((acceptedFiles: File[]) => {
+    publishFiles(acceptedFiles);
+    void addLocalFiles(acceptedFiles);
+  }, [addLocalFiles, publishFiles]);
+
   const { getRootProps, getInputProps, isDragActive } = useDropzone({
     onDrop,
-    accept: { "image/*": [], ".heic": [], ".heif": [] },
+    accept: IMAGE_DROP_ACCEPT,
     multiple: true,
   });
 
   const removeItem = (id: string) => {
     const item = items.find(i => i.id === id);
     if (item?.previewUrl && !item.previewUrl.startsWith("data:")) URL.revokeObjectURL(item.previewUrl);
-    if (item?.resultUrl) URL.revokeObjectURL(item.resultUrl);
     setItems(prev => prev.filter(item => item.id !== id));
   };
 
   const clearItems = () => {
     items.forEach(item => {
       if (item.previewUrl && !item.previewUrl.startsWith("data:")) URL.revokeObjectURL(item.previewUrl);
-      if (item.resultUrl) URL.revokeObjectURL(item.resultUrl);
     });
     setItems([]);
   };
@@ -188,7 +155,9 @@ export function CutoutSection({ onComplete }: CutoutSectionProps) {
         });
 
         const blob = new Blob([response.data], { type: "image/png" });
-        const url = createUrl(blob);
+        // Result URL must survive component unmount (tab switch) so it stays valid
+        // in History; do NOT add it to urlsRef (which is revoked on unmount).
+        const url = URL.createObjectURL(blob);
         const suffix = background === "white" ? "white-bg" : "transparent";
         const newName = `${getBaseName(item.file.name)}-${suffix}.png`;
 
@@ -200,17 +169,22 @@ export function CutoutSection({ onComplete }: CutoutSectionProps) {
           size: blob.size,
         });
 
-        setItems(prev => prev.map(p => p.id === item.id ? {
-          ...p,
-          status: "completed",
-          progress: 100,
-          resultBlob: blob,
-          resultUrl: url,
-          newName,
-          size: blob.size,
-          resultBackground: background,
-          resultModel: model,
-        } : p));
+        setItems(prev => prev.map(p => {
+          if (p.id === item.id) {
+            return {
+              ...p,
+              status: "completed",
+              progress: 100,
+              resultBlob: blob,
+              resultUrl: url,
+              newName,
+              size: blob.size,
+              resultBackground: background,
+              resultModel: model,
+            };
+          }
+          return p;
+        }));
       } catch (error) {
         console.error("Cutout failed:", error);
         setItems(prev => prev.map(p => p.id === item.id ? { ...p, status: "error" } : p));

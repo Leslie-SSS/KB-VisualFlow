@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 
 export interface HistoryItem {
   id: string;
-  type: 'convert' | 'compress' | 'cutout' | 'aspect' | 'puzzle' | 'host';
+  type: 'pipeline' | 'convert' | 'compress' | 'cutout' | 'aspect' | 'puzzle' | 'host';
   url: string;
   originalName: string;
   newName: string;
@@ -74,6 +74,7 @@ export function HistorySection({ items, onRemove, onClear }: HistorySectionProps
                 <p className="text-sm font-black text-zinc-900 truncate tracking-tight">{item.originalName}</p>
                 <div className="flex items-center gap-4 mt-2">
                   <span className={`text-[9px] font-black uppercase px-2.5 py-1 rounded-lg tracking-tighter ${
+                    item.type === 'pipeline' ? 'bg-violet-50 text-violet-600' :
                     item.type === 'convert' ? 'bg-indigo-50 text-indigo-600' :
                     item.type === 'compress' ? 'bg-blue-50 text-blue-600' :
                     item.type === 'cutout' ? 'bg-fuchsia-50 text-fuchsia-600' :

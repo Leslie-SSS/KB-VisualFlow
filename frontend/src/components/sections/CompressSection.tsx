@@ -3,11 +3,14 @@ import { useDropzone } from "react-dropzone";
 import { useTranslation } from "react-i18next";
 import { Upload, Download, Check, FileStack, Trash2, Archive, Image as FileIcon, Zap as ZapIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Slider } from "@/components/ui/slider";
 import { toast } from "react-hot-toast";
 import axios from "axios";
 import { motion, AnimatePresence } from "framer-motion";
 import JSZip from "jszip";
+import { createImagePreview, IMAGE_DROP_ACCEPT } from "@/lib/imagePreview";
+import { useImageWorkspaceBridge } from "@/lib/imageWorkspace";
 
 interface CompressItem {
   file: File;
@@ -18,6 +21,8 @@ interface CompressItem {
   resultBlob?: Blob;
   resultUrl?: string;
   size?: number;
+  newName?: string;
+  resultKey?: string;
 }
 
 interface CompressSectionProps {
@@ -29,6 +34,7 @@ export function CompressSection({ onComplete }: CompressSectionProps) {
   const [items, setItems] = useState<CompressItem[]>([]);
   const [quality, setQuality] = useState(75);
   const [scale, setScale] = useState(100);
+  const [maxSize, setMaxSize] = useState(0); // MB; 0 = no limit (B20/backend B3)
   const [isProcessingAll, setIsProcessingAll] = useState(false);
 
   const urlsRef = useRef<Set<string>>(new Set());
@@ -47,36 +53,7 @@ export function CompressSection({ onComplete }: CompressSectionProps) {
     return url;
   };
 
-  const generateClientThumbnail = (file: File): Promise<string> => {
-    return new Promise((resolve) => {
-      const url = URL.createObjectURL(file);
-      const img = new Image();
-      img.onload = () => {
-        const canvas = document.createElement('canvas');
-        const ctx = canvas.getContext('2d');
-        const max = 120;
-        let w = img.width;
-        let h = img.height;
-        if (w > h) {
-          if (w > max) { h *= max / w; w = max; }
-        } else {
-          if (h > max) { w *= max / h; h = max; }
-        }
-        canvas.width = w;
-        canvas.height = h;
-        ctx?.drawImage(img, 0, 0, w, h);
-        URL.revokeObjectURL(url);
-        resolve(canvas.toDataURL('image/jpeg', 0.7));
-      };
-      img.onerror = () => {
-        URL.revokeObjectURL(url);
-        resolve("");
-      };
-      img.src = url;
-    });
-  };
-
-  const onDrop = useCallback(async (acceptedFiles: File[]) => {
+  const addLocalFiles = useCallback(async (acceptedFiles: File[]) => {
     const newItems: CompressItem[] = acceptedFiles.map(file => ({
       file,
       id: Math.random().toString(36).substring(7),
@@ -88,28 +65,25 @@ export function CompressSection({ onComplete }: CompressSectionProps) {
     setItems(prev => [...prev, ...newItems]);
 
     newItems.forEach(async (item) => {
-      const isHeic = item.file.name.toLowerCase().endsWith(".heic") || item.file.name.toLowerCase().endsWith(".heif");
-      
-      if (isHeic) {
-        const formData = new FormData();
-        formData.append("file", item.file);
-        try {
-          const res = await axios.post("/api/thumbnail", formData, { responseType: 'blob' });
-          const url = createUrl(res.data);
-          setItems(prev => prev.map(p => p.id === item.id ? { ...p, previewUrl: url } : p));
-        } catch (e) {
-          console.error("Preview failed", e);
-        }
-      } else {
-        const url = await generateClientThumbnail(item.file);
+      try {
+        const preview = await createImagePreview(item.file, 120);
+        const url = typeof preview === "string" ? preview : createUrl(preview);
         setItems(prev => prev.map(p => p.id === item.id ? { ...p, previewUrl: url } : p));
+      } catch (error) {
+        console.error("Preview failed", error);
       }
     });
   }, []);
 
+  const { publishFiles } = useImageWorkspaceBridge("compress", addLocalFiles);
+  const onDrop = useCallback((acceptedFiles: File[]) => {
+    publishFiles(acceptedFiles);
+    void addLocalFiles(acceptedFiles);
+  }, [addLocalFiles, publishFiles]);
+
   const { getRootProps, getInputProps, isDragActive } = useDropzone({
     onDrop,
-    accept: { 'image/*': [], '.heic': [], '.heif': [] },
+    accept: IMAGE_DROP_ACCEPT,
     multiple: true
   });
 
@@ -117,9 +91,15 @@ export function CompressSection({ onComplete }: CompressSectionProps) {
     const item = items.find(i => i.id === id);
     if (item) {
       if (item.previewUrl && !item.previewUrl.startsWith('data:')) URL.revokeObjectURL(item.previewUrl);
-      if (item.resultUrl) URL.revokeObjectURL(item.resultUrl);
     }
     setItems(prev => prev.filter(item => item.id !== id));
+  };
+
+  const clearItems = () => {
+    items.forEach(item => {
+      if (item.previewUrl && !item.previewUrl.startsWith("data:")) URL.revokeObjectURL(item.previewUrl);
+    });
+    setItems([]);
   };
 
   const handleCompressAll = async () => {
@@ -128,8 +108,12 @@ export function CompressSection({ onComplete }: CompressSectionProps) {
     setIsProcessingAll(true);
     const completedItems: { id: string; url: string; originalName: string; newName: string; size: number }[] = [];
     
-    const concurrencyLimit = 2;
+    // The rembg daemon processes requests serially, so batching more than one
+    // in flight only holds extra connections/memory without improving
+    // throughput (O19).
+    const concurrencyLimit = 1;
     
+    const optionKey = `${quality}|${scale}|${maxSize}`;
     const processItem = async (item: CompressItem) => {
       setItems(prev => prev.map(p => p.id === item.id ? { ...p, status: 'processing', progress: 0 } : p));
 
@@ -137,6 +121,11 @@ export function CompressSection({ onComplete }: CompressSectionProps) {
       formData.append("file", item.file);
       formData.append("quality", quality.toString());
       formData.append("scale", (scale / 100).toString());
+      // B20: forward an optional Max Size cap (MB -> bytes) to the backend,
+      // which honours max_size via enforceMaxSize (backend B3).
+      if (maxSize > 0) {
+        formData.append("max_size", String(maxSize * 1024 * 1024));
+      }
 
       try {
         const response = await axios.post("/api/compress", formData, {
@@ -147,14 +136,19 @@ export function CompressSection({ onComplete }: CompressSectionProps) {
           }
         });
         
-        const blob = new Blob([response.data]);
-        const url = createUrl(blob);
+        const blob = response.data as Blob;
+        // Result URL must survive component unmount (tab switch) so it stays
+        // valid in History; do NOT add it to urlsRef (which is revoked on unmount). B17.
+        const url = URL.createObjectURL(blob);
         
+        const outputFormat = response.headers["x-output-format"] || item.file.name.split(".").pop()?.toLowerCase() || "jpg";
+        const baseName = item.file.name.replace(/\.[^.]+$/, "");
+        const newName = `compressed-${baseName}.${outputFormat}`;
         const newItem = {
           id: Math.random().toString(36).substring(7),
           url: url,
           originalName: item.file.name,
-          newName: item.file.name,
+          newName,
           size: blob.size
         };
 
@@ -165,7 +159,9 @@ export function CompressSection({ onComplete }: CompressSectionProps) {
           status: 'completed', 
           resultBlob: blob, 
           resultUrl: url, 
-          size: blob.size 
+          size: blob.size,
+          newName,
+          resultKey: optionKey,
         } : p));
       } catch (error) {
         console.error("Compression failed:", error);
@@ -174,7 +170,7 @@ export function CompressSection({ onComplete }: CompressSectionProps) {
       }
     };
 
-    const queue = [...items.filter(i => i.status !== 'completed')];
+    const queue = [...items.filter(i => i.status !== 'completed' || i.resultKey !== optionKey)];
     while (queue.length > 0) {
       const batch = queue.splice(0, concurrencyLimit);
       await Promise.all(batch.map(item => processItem(item)));
@@ -194,14 +190,14 @@ export function CompressSection({ onComplete }: CompressSectionProps) {
     if (completed.length === 1) {
       const link = document.createElement('a');
       link.href = completed[0].resultUrl!;
-      link.download = `compressed-${completed[0].file.name}`;
+      link.download = completed[0].newName || `compressed-${completed[0].file.name}`;
       link.click();
       return;
     }
 
     const zip = new JSZip();
     completed.forEach(item => {
-      zip.file(`compressed-${item.file.name}`, item.resultBlob!);
+      zip.file(item.newName || `compressed-${item.file.name}`, item.resultBlob!);
     });
 
     const content = await zip.generateAsync({ type: "blob" });
@@ -213,6 +209,8 @@ export function CompressSection({ onComplete }: CompressSectionProps) {
   };
 
   const hasCompleted = items.some(item => item.status === 'completed');
+  const currentOptionKey = `${quality}|${scale}|${maxSize}`;
+  const needsProcessing = items.some(item => item.status !== 'completed' || item.resultKey !== currentOptionKey);
 
   return (
     <div className="space-y-8">
@@ -250,7 +248,7 @@ export function CompressSection({ onComplete }: CompressSectionProps) {
                 <span className="text-[10px] font-black text-zinc-900 uppercase tracking-widest">{items.length} Files</span>
               </div>
               <div className="flex items-center gap-3">
-                {!hasCompleted && !isProcessingAll && (
+                {needsProcessing && !isProcessingAll && (
                   <Button 
                     onClick={handleCompressAll}
                     className="h-10 px-6 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-black uppercase text-[10px] tracking-widest shadow-lg shadow-indigo-100 transition-all active:scale-95 group"
@@ -269,7 +267,7 @@ export function CompressSection({ onComplete }: CompressSectionProps) {
                     Download
                   </Button>
                 )}
-                <button onClick={() => setItems([])} className="p-2.5 rounded-lg bg-zinc-100 text-zinc-400 hover:bg-red-50 hover:text-red-500 transition-all">
+                <button onClick={clearItems} className="p-2.5 rounded-lg bg-zinc-100 text-zinc-400 hover:bg-red-50 hover:text-red-500 transition-all">
                   <Trash2 className="w-4 h-4" />
                 </button>
               </div>
@@ -316,7 +314,7 @@ export function CompressSection({ onComplete }: CompressSectionProps) {
                   <div className="flex items-center gap-2">
                     {item.status === 'completed' && item.resultUrl && (
                       <Button size="icon" variant="ghost" className="h-8 w-8 rounded-lg hover:bg-emerald-50 hover:text-emerald-600 transition-all" asChild>
-                        <a href={item.resultUrl} download={`compressed-${item.file.name}`}>
+                        <a href={item.resultUrl} download={item.newName || `compressed-${item.file.name}`}>
                           <Download className="w-3.5 h-3.5" />
                         </a>
                       </Button>
@@ -361,6 +359,24 @@ export function CompressSection({ onComplete }: CompressSectionProps) {
               className="flex-1"
             />
             <span className="text-[10px] font-black text-zinc-900 w-8 tabular-nums">{scale}%</span>
+          </div>
+        </div>
+        <div className="h-10 w-px bg-zinc-200/50 hidden md:block" />
+        <div className="flex-1 w-full space-y-3">
+          <label className="text-[9px] font-black text-zinc-400 uppercase tracking-[0.2em] ml-1 block">{t('compress.maxSize')}</label>
+          <div className="flex items-center gap-3">
+            <Input
+              type="number"
+              min={0}
+              value={maxSize === 0 ? "" : maxSize}
+              onChange={(e) => {
+                const v = parseInt(e.target.value, 10);
+                setMaxSize(Number.isFinite(v) && v > 0 ? v : 0);
+              }}
+              placeholder="∞"
+              className="h-11 rounded-xl bg-white border-zinc-100 text-center font-black"
+            />
+            <span className="text-[10px] text-zinc-400 font-black uppercase tracking-widest">MB</span>
           </div>
         </div>
       </div>
