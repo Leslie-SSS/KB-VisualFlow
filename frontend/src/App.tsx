@@ -4,15 +4,17 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Card } from "@/components/ui/card";
 import { Toaster } from "react-hot-toast";
 import { motion } from "framer-motion";
-import { Image as FileIcon, Zap as ZapIcon, Share2, History, LayoutDashboard, Globe, Scissors, Ratio, Workflow } from "lucide-react";
+import { Image as FileIcon, Zap as ZapIcon, Share2, History, LayoutDashboard, Globe, Scissors, Ratio, Workflow, Sticker as StickerIcon } from "lucide-react";
 import { ConvertSection } from "./components/sections/ConvertSection";
 import { CompressSection } from "./components/sections/CompressSection";
 import { HostingSection } from "./components/sections/HostingSection";
 import { PuzzleSection } from "./components/sections/PuzzleSection";
 import { CutoutSection } from "./components/sections/CutoutSection";
 import { AspectSection } from "./components/sections/AspectSection";
+import { StickerSection } from "./components/sections/StickerSection";
 import { PipelineSection } from "./components/sections/PipelineSection";
-import { HistorySection, HistoryItem } from "./components/sections/HistorySection";
+import { HistorySection } from "./components/sections/HistorySection";
+import type { HistoryItem } from "./components/sections/HistorySection";
 import { putBlob, getBlob, deleteBlob, clearBlobs } from "./lib/blobStore";
 import {
   Select,
@@ -242,6 +244,7 @@ function App() {
                       { id: 'cutout', icon: Scissors, label: t('tab.cutout') },
                       { id: 'aspect', icon: Ratio, label: t('tab.aspect') },
                       { id: 'puzzle', icon: LayoutGrid, label: t('tab.puzzle') },
+                      { id: 'sticker', icon: StickerIcon, label: t('tab.sticker') },
                       { id: 'hosting', icon: Share2, label: t('tab.host') },
                       { id: 'history', icon: History, label: t('tab.history') }
                     ].map(tab => (
@@ -277,6 +280,9 @@ function App() {
                   </TabsContent>
                   <TabsContent forceMount value="puzzle" className={persistentTabClass}>
                     <PuzzleSection onComplete={(items) => addToHistory(items.map(i => ({ ...i, type: 'puzzle' })))} />
+                  </TabsContent>
+                  <TabsContent forceMount value="sticker" className={persistentTabClass}>
+                    <StickerSection onComplete={(items) => addToHistory(items.map(i => ({ ...i, type: 'sticker' })))} />
                   </TabsContent>
                   <TabsContent forceMount value="hosting" className={persistentTabClass}>
                     <HostingSection onComplete={(items) => addToHistory(items.map(i => ({ ...i, type: 'host' })))} />
